@@ -18,13 +18,22 @@ Usage:
     python scripts/visualize.py export/AIST++_test/ --eval --gt_path data/gt_verts/GT_AIST++
 """
 import os
+import sys
 import argparse
+# IMPORTANT: open3d MUST be imported before torch on macOS/Apple Silicon. Importing
+# torch first and open3d second segfaults (conflicting bundled OpenMP/llvm runtimes).
+# `smplx` and `phc.utils.device` both pull in torch, so they come after open3d too.
+# This ordering is harmless on Linux/Windows.
+import open3d as o3d
 import numpy as np
 import torch
-import open3d as o3d
 from smplx import SMPL
 from tqdm import tqdm
 import cv2
+
+# Make `phc` importable when this script is run directly from the repo root.
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from phc.utils.device import get_device, describe
 
 
 # ========================== SMPL Forward ==========================
@@ -167,9 +176,23 @@ def acceleration_error(pr, gt):
 # ========================== Visualization ==========================
 
 def render_mesh_sequence(verts, faces, output_path=None, fps=30, resolution=(1024, 768)):
-    """Render a mesh sequence to video using Open3D offscreen rendering."""
+    """Render a mesh sequence to video using Open3D offscreen rendering.
+
+    NOTE: Open3D's OffscreenRenderer relies on Filament's EGL headless path, which
+    is NOT available on macOS. On a Mac this raises a clear error pointing at the
+    Mac-supported alternatives (--save_mesh / --eval, or render on Linux/Windows).
+    """
     W, H = resolution
-    renderer = o3d.visualization.rendering.OffscreenRenderer(W, H)
+    try:
+        renderer = o3d.visualization.rendering.OffscreenRenderer(W, H)
+    except RuntimeError as e:
+        raise RuntimeError(
+            "Open3D offscreen video rendering is unavailable on this platform "
+            f"(likely macOS: Filament/EGL headless unsupported). Original error: {e}\n"
+            "  -> Use '--save_mesh --no_video' to export PLY meshes (works on Mac), or\n"
+            "  -> Use '--eval --gt_path ...' for metrics (no rendering, works on Mac), or\n"
+            "  -> Run video rendering on a Linux/Windows machine."
+        ) from e
     renderer.scene.set_background([1.0, 1.0, 1.0, 1.0])
     mat = o3d.visualization.rendering.MaterialRecord()
     mat.shader = "defaultLit"
@@ -238,7 +261,8 @@ def main():
     parser.add_argument('--save_mesh', action='store_true', help='Save PLY meshes')
     parser.add_argument('--no_video', action='store_true', help='Skip video rendering')
     parser.add_argument('--smpl_path', type=str, default='data/smpl', help='Path to SMPL model')
-    parser.add_argument('--device', type=str, default='cuda:0', help='Device')
+    parser.add_argument('--device', type=str, default='auto',
+                        help="Device: 'auto' (cuda>mps>cpu), or 'cuda[:N]' / 'mps' / 'cpu'")
     args = parser.parse_args()
 
     do_video = not args.no_video and not args.eval  # default: video unless --eval
@@ -253,7 +277,8 @@ def main():
         print("Nothing to do. Use --eval, --save_mesh, or remove --no_video.")
         return
 
-    device = torch.device(args.device if torch.cuda.is_available() else 'cpu')
+    device = get_device(args.device)
+    print(f"[device] {describe()}")
     smpl_model = SMPL(model_path=args.smpl_path, gender="neutral").to(device)
 
     if os.path.isfile(args.input) and args.input.endswith('.npz'):
