@@ -3,6 +3,10 @@ tmp*
 
 
 __pycache__/
+.venv/
+tests_scratch.py
+tests_scratch_out.txt
+docs/media/_*
 /output
 /sample_data
 /data
